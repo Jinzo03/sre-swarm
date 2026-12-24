@@ -1,0 +1,41 @@
+loki.source.file "checkout_logs" {
+  targets = [
+    {
+      __path__ = "/var/log/checkout/*.log",
+      job      = "checkout-api",
+      service  = "checkout-api",
+    },
+  ]
+  forward_to = [loki.process.checkout_json.receiver]
+
+  file_match {
+    enabled     = true
+    sync_period = "5s"
+  }
+}
+
+loki.process "checkout_json" {
+  stage.json {
+    expressions = {
+      level      = "level",
+      event      = "event",
+      error_type = "error_type",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level      = "",
+      event      = "",
+      error_type = "",
+    }
+  }
+
+  forward_to = [loki.write.local_loki.receiver]
+}
+
+loki.write "local_loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -1,0 +1,58 @@
+services:
+  checkout-api:
+    build:
+      context: ./checkout_service
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./logs:/var/log/checkout
+    environment:
+      - CHECKOUT_LOG_PATH=/var/log/checkout/app.log
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - checkout-api
+
+  loki:
+    image: grafana/loki:3.1.0
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - ./observability/loki-config.yml:/etc/loki/local-config.yaml:ro
+
+  alloy:
+    image: grafana/alloy:latest
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    ports:
+      - "12345:12345"
+    volumes:
+      - ./observability/config.alloy:/etc/alloy/config.alloy:ro
+      - ./logs:/var/log/checkout:ro
+    depends_on:
+      - loki
+      - checkout-api
+
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=sre
+      - POSTGRES_PASSWORD=sre_dev_pass
+      - POSTGRES_DB=sre_swarm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
