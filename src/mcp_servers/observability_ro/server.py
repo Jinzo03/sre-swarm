@@ -148,20 +148,55 @@ def sample_error_logs(
             try:
                 parsed = json.loads(raw_line)
                 tb = parsed.get("traceback")
-                if isinstance(tb, str) and len(tb) > 500:
-                    parsed["traceback"] = "...[TAIL]...\n" + tb[-500:]
                 ua = parsed.get("user_agent")
-                if isinstance(ua, str) and len(ua) > 160:
-                    parsed["user_agent"] = ua[:160] + "...[CLIPPED]"
-                compact_entries.append({"ts_ns": ts_ns, "entry": parsed})
+                compact_entries.append(
+                    {
+                        "ts_ns": ts_ns,
+                        "entry": {
+                            "ts": parsed.get("ts"),
+                            "level": parsed.get("level"),
+                            "event": parsed.get("event"),
+                            "promo_code": parsed.get("promo_code"),
+                            "error_type": parsed.get("error_type"),
+                            "error_message": parsed.get("error_message"),
+                            "request_id": parsed.get("request_id"),
+                            "order_id": parsed.get("order_id"),
+                            "user_agent": (
+                                ua[:120] + "...[CLIPPED]"
+                                if isinstance(ua, str) and len(ua) > 120
+                                else ua
+                            ),
+                            "traceback": (
+                                "...[TAIL]...\n" + tb[-260:]
+                                if isinstance(tb, str) and len(tb) > 260
+                                else tb
+                            ),
+                        },
+                    }
+                )
             except json.JSONDecodeError:
-                compact_entries.append({"ts_ns": ts_ns, "entry": raw_line[:400]})
+                compact_entries.append({"ts_ns": ts_ns, "entry": raw_line[:300]})
+
+    # Drop oldest preview samples until the inline JSON fits cleanly without mid-string slicing
+    preview_samples = compact_entries[:3]
+    while preview_samples and len(
+        json.dumps(
+            {
+                "trust_notice": UNTRUSTED_TELEMETRY_NOTICE,
+                "logql": logql,
+                "count": len(compact_entries),
+                "samples": preview_samples,
+            },
+            default=str,
+        )
+    ) > 2800:
+        preview_samples = preview_samples[:-1]
 
     inline_preview = {
         "trust_notice": UNTRUSTED_TELEMETRY_NOTICE,
         "logql": logql,
         "count": len(compact_entries),
-        "samples": compact_entries[:5],
+        "samples": preview_samples,
     }
     return store.write_and_compact(
         incident_id=incident_id,

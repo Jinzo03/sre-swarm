@@ -128,3 +128,5 @@ class ArtifactStore:
             "next_offset": end if end < len(content) else None,
             "content": content[offset:end],
         }
+
+    
