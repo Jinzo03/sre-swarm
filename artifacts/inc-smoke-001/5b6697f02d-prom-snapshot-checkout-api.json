@@ -1,0 +1,22 @@
+{
+  "total_raw": {
+    "status": "success",
+    "data": {
+      "resultType": "vector",
+      "result": []
+    }
+  },
+  "err_raw": {
+    "status": "success",
+    "data": {
+      "resultType": "vector",
+      "result": []
+    }
+  },
+  "summary": {
+    "job": "checkout-api",
+    "total_requests": 0.0,
+    "error_5xx_requests": 0.0,
+    "error_rate_pct": 0.0
+  }
+}

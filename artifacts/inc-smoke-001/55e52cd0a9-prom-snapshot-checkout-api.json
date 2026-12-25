@@ -1,0 +1,38 @@
+{
+  "total_raw": {
+    "status": "success",
+    "data": {
+      "resultType": "vector",
+      "result": [
+        {
+          "metric": {},
+          "value": [
+            1798209032.648,
+            "30"
+          ]
+        }
+      ]
+    }
+  },
+  "err_raw": {
+    "status": "success",
+    "data": {
+      "resultType": "vector",
+      "result": [
+        {
+          "metric": {},
+          "value": [
+            1798209032.67,
+            "10"
+          ]
+        }
+      ]
+    }
+  },
+  "summary": {
+    "job": "checkout-api",
+    "total_requests": 30.0,
+    "error_5xx_requests": 10.0,
+    "error_rate_pct": 33.33
+  }
+}

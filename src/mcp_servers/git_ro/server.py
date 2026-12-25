@@ -58,12 +58,22 @@ def _run_git_ro(args: list[str], repo_path: Path | None = None) -> str:
     if not args or args[0] not in _ALLOWED_SUBCOMMANDS:
         raise ValueError(f"Disallowed git subcommand: {args[0] if args else '<empty>'}")
     cwd = (repo_path or TARGET_REPO_PATH).resolve()
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_PAGER": "cat",
+    }
     result = subprocess.run(
-        ["git", *args],
+        ["git", "--no-pager", *args],
         cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
         shell=False,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=10,
         check=True,
     )

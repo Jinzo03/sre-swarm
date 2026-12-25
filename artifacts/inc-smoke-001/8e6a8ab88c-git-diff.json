@@ -1,0 +1,6 @@
+{
+  "base_ref": "v1.0.0",
+  "target_ref": "v1.1.0",
+  "line_count": 34,
+  "diff": "diff --git a/pricing.py b/pricing.py\nindex 6fb52ef..e26f15e 100644\n--- a/pricing.py\n+++ b/pricing.py\n@@ -5,6 +5,7 @@ from __future__ import annotations\n PROMO_DISCOUNTS: dict[str, float] = {\n     \"SAVE10\": 0.10,\n     \"SAVE20\": 0.20,\n+    \"WELCOME100\": 1.00,\n }\n \n TAX_RATE = 0.08\n@@ -17,13 +18,17 @@ def calculate_order_total(\n     subtotal = sum(float(item[\"unit_price\"]) * int(item[\"quantity\"]) for item in items)\n     discount_rate = PROMO_DISCOUNTS.get(promo_code.upper(), 0.0) if promo_code else 0.0\n     discount = round(subtotal * discount_rate, 2)\n-    taxable = round(subtotal - discount, 2)\n-    tax = round(taxable * TAX_RATE, 2)\n-    total = round(taxable + tax, 2)\n+    net_subtotal = round(subtotal - discount, 2)\n+\n+    # Margin ratio added in v1.1.0 for finance telemetry\n+    effective_margin_ratio = round(subtotal / net_subtotal, 4)\n+\n+    tax = round(net_subtotal * TAX_RATE, 2)\n+    total = round(net_subtotal + tax, 2)\n     return {\n         \"subtotal\": round(subtotal, 2),\n         \"discount\": discount,\n         \"tax\": tax,\n         \"total\": total,\n-        \"effective_margin_ratio\": 1.0,\n+        \"effective_margin_ratio\": effective_margin_ratio,\n     }\n"
+}

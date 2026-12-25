@@ -1,0 +1,18 @@
+{
+  "commits": [
+    {
+      "sha": "b1fbdd7b049a6de7d2bc813f725f90591b8a4358",
+      "author": "Release Bot",
+      "timestamp": "2026-12-23T14:46:16+01:00",
+      "refs": "HEAD -> main, tag: v1.1.0",
+      "subject": "feat(pricing): add WELCOME100 voucher and margin ratio telemetry"
+    },
+    {
+      "sha": "00d0016eba9ef939663559dc355f9239d9304721",
+      "author": "Release Bot",
+      "timestamp": "2026-12-23T14:46:16+01:00",
+      "refs": "tag: v1.0.0",
+      "subject": "chore: initial checkout-api v1.0.0 baseline"
+    }
+  ]
+}

@@ -82,7 +82,7 @@ class ArtifactStore:
         file_path = (incident_dir / f"{digest}-{safe_name}.json").resolve()
         file_path.write_text(serialized_full, encoding="utf-8")
 
-        artifact_uri = str(file_path.relative_to(self.base_dir.parent))
+        artifact_uri = file_path.relative_to(self.base_dir.parent).as_posix()
         redacted_preview = redact_obj(inline_preview)
         preview_json = json.dumps(redacted_preview, default=str)
 
