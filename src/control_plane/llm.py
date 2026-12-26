@@ -1,16 +1,77 @@
-"""OpenAI-compatible LLM wrapper with token-cost accounting and resilient JSON parsing."""
+"""OpenAI-compatible Gemini client with model fallback, thought_signature retention, and cost tracking."""
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
-from openai import OpenAI
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    InternalServerError,
+    NotFoundError,
+    OpenAI,
+    PermissionDeniedError,
+    RateLimitError,
+)
 
-from src.core.config import Settings
+from src.core.config import ModelSpec, Settings
+
+logger = logging.getLogger("sre_swarm.llm")
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+FALLBACK_ERRORS = (
+    RateLimitError,
+    APITimeoutError,
+    APIConnectionError,
+    InternalServerError,
+    NotFoundError,
+    PermissionDeniedError,
+)
+
+
+def is_fallback_error(exc: Exception) -> bool:
+    """Return True for transient quota, timeout, 5xx, or model-access errors."""
+    return isinstance(exc, FALLBACK_ERRORS)
+
+
+def resolve_reasoning_effort(requested: str | None, spec: ModelSpec) -> str | None:
+    """Clamp reasoning_effort to values supported by the target model."""
+    if not requested:
+        return None
+    effort = requested.lower().strip()
+    if effort == "minimal" and not spec.supports_minimal_effort:
+        return "low"
+    if effort == "xhigh" and not spec.supports_xhigh_effort:
+        return "high"
+    return effort
+
+
+def serialize_tool_call(tc: Any) -> dict[str, Any]:
+    """Preserve tool-call fields plus Gemini extra_content (thought_signature)."""
+    if hasattr(tc, "model_dump"):
+        dumped = tc.model_dump(exclude_none=True)
+    else:
+        dumped = {
+            "id": tc.id,
+            "type": "function",
+            "function": {
+                "name": tc.function.name,
+                "arguments": tc.function.arguments,
+            },
+        }
+
+    # Ensure extra_content survives even if Pydantic keeps it on model_extra or attr
+    extra_content = getattr(tc, "extra_content", None)
+    if extra_content is None and getattr(tc, "model_extra", None):
+        extra_content = tc.model_extra.get("extra_content")
+    if extra_content is not None and "extra_content" not in dumped:
+        dumped["extra_content"] = extra_content
+
+    return dumped
 
 
 def extract_json_object(text: str) -> dict[str, Any]:
@@ -43,28 +104,29 @@ def extract_json_object(text: str) -> dict[str, Any]:
 
 
 class BudgetedLLMClient:
-    """Thin wrapper over OpenAI-compatible Chat Completions tracking USD spend."""
+    """Wrapper over Gemini's OpenAI-compatible endpoint with fallback and USD tracking."""
 
-    def __init__(self, settings: Settings) -> None:
-        if not settings.llm_api_key:
+    def __init__(self, settings: Settings, client: Any | None = None) -> None:
+        if not client and not settings.llm_api_key:
             raise ValueError(
-                "LLM_API_KEY is missing. Copy .env.example to .env and configure a provider."
+                "LLM_API_KEY is missing. Copy .env.example to .env and add your Gemini API key."
             )
         self.settings = settings
-        self.client = OpenAI(
+        self.client = client or OpenAI(
             api_key=settings.llm_api_key,
             base_url=settings.llm_base_url or None,
-            timeout=45.0,
+            timeout=60.0,
+            max_retries=1,
         )
 
-    def _compute_cost_usd(self, usage: Any) -> float:
+    def _compute_cost_usd(self, usage: Any, spec: ModelSpec) -> float:
         if usage is None:
             return 0.0
         prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
         completion_tokens = getattr(usage, "completion_tokens", 0) or 0
         return round(
-            (prompt_tokens / 1_000_000) * self.settings.llm_input_cost_per_1m
-            + (completion_tokens / 1_000_000) * self.settings.llm_output_cost_per_1m,
+            (prompt_tokens / 1_000_000) * spec.input_cost_per_1m
+            + (completion_tokens / 1_000_000) * spec.output_cost_per_1m,
             6,
         )
 
@@ -73,36 +135,65 @@ class BudgetedLLMClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         json_mode: bool = False,
-    ) -> tuple[dict[str, Any], float]:
-        kwargs: dict[str, Any] = {
-            "model": self.settings.llm_model,
-            "messages": messages,
-            "temperature": 0.0,
-        }
-        if tools:
-            kwargs["tools"] = tools
-            kwargs["tool_choice"] = "auto"
-        elif json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
-
-        resp = self.client.chat.completions.create(**kwargs)
-        msg = resp.choices[0].message
-        cost = self._compute_cost_usd(resp.usage)
-
-        serialized: dict[str, Any] = {
-            "role": "assistant",
-            "content": msg.content or "",
-        }
-        if msg.tool_calls:
-            serialized["tool_calls"] = [
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.function.name,
-                        "arguments": tc.function.arguments,
-                    },
-                }
-                for tc in msg.tool_calls
+        model_override: str | None = None,
+        allow_fallback: bool = True,
+    ) -> tuple[dict[str, Any], float, str]:
+        """Call Chat Completions; return (assistant_msg, cost_usd, model_used)."""
+        if model_override and not allow_fallback:
+            candidates = [model_override]
+        elif model_override:
+            candidates = [
+                model_override,
+                *[m for m in self.settings.model_chain if m != model_override],
             ]
-        return serialized, cost
+        else:
+            candidates = self.settings.model_chain
+
+        last_exc: Exception | None = None
+        for idx, model_id in enumerate(candidates):
+            spec = self.settings.get_model_spec(model_id)
+            kwargs: dict[str, Any] = {
+                "model": model_id,
+                "messages": messages,
+            }
+            if not spec.fixed_temperature:
+                kwargs["temperature"] = 0.0
+
+            effort = resolve_reasoning_effort(self.settings.llm_reasoning_effort, spec)
+            if effort:
+                kwargs["reasoning_effort"] = effort
+
+            if tools:
+                kwargs["tools"] = tools
+                kwargs["tool_choice"] = "auto"
+            elif json_mode:
+                kwargs["response_format"] = {"type": "json_object"}
+
+            try:
+                resp = self.client.chat.completions.create(**kwargs)
+                msg = resp.choices[0].message
+                cost = self._compute_cost_usd(resp.usage, spec)
+
+                serialized: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": msg.content or "",
+                }
+                if msg.tool_calls:
+                    serialized["tool_calls"] = [
+                        serialize_tool_call(tc) for tc in msg.tool_calls
+                    ]
+                return serialized, cost, model_id
+
+            except Exception as exc:
+                if not allow_fallback or not is_fallback_error(exc) or idx == len(candidates) - 1:
+                    raise
+                last_exc = exc
+                logger.warning(
+                    "Model %s failed (%s: %s); falling back to %s",
+                    model_id,
+                    type(exc).__name__,
+                    exc,
+                    candidates[idx + 1],
+                )
+
+        raise RuntimeError(f"All models in chain failed: {last_exc}")

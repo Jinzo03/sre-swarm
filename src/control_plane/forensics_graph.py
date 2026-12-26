@@ -202,7 +202,7 @@ def build_forensics_graph(
             },
             indent=2,
         )
-        msg, spend = client.chat_with_tools(
+        msg, spend, model_used = client.chat_with_tools(
             messages=[
                 {"role": "system", "content": SUPERVISOR_PROMPT},
                 {"role": "user", "content": dossier},
@@ -218,9 +218,10 @@ def build_forensics_graph(
             "suspected_good_ref": synthesis.suspected_good_ref,
             "should_escalate": synthesis.should_escalate,
             "escalation_reason": synthesis.escalation_reason,
+            "forensics_notes": [f"supervisor: model={model_used}"],
             "token_spend_usd": spend,
         }
-
+    
     builder = StateGraph(SwarmState)
     builder.add_node("triage", triage_node)
     builder.add_node("telemetry_forensics", telemetry_forensics_node)
