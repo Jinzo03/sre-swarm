@@ -115,8 +115,8 @@ class BudgetedLLMClient:
         self.client = client or OpenAI(
             api_key=settings.llm_api_key,
             base_url=settings.llm_base_url or None,
-            timeout=60.0,
-            max_retries=1,
+            timeout=30.0,
+            max_retries=0,
         )
 
     def _compute_cost_usd(self, usage: Any, spec: ModelSpec) -> float:
