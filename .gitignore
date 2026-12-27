@@ -8,6 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
-
+artifacts/
 .env
 artifacts/inc-live-001

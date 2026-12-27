@@ -101,6 +101,13 @@ async def _run_single_model_session(
                 )
                 output_text = json.dumps({"error": raw_text}) if result.isError else raw_text
                 trace_log.append(f"{name}({list(safe_args.keys())})")
+                if captured_outputs is not None and not result.isError:
+                    try:
+                        captured_outputs.append(
+                            {"tool": name, "payload": json.loads(raw_text)}
+                        )
+                    except json.JSONDecodeError:
+                        pass
 
             messages.append(
                 {
@@ -128,13 +135,6 @@ async def _run_single_model_session(
         )
         spend += call_cost
         return final_msg.get("content") or "", spend, trace_log
-    if captured_outputs is not None and not result.isError:
-                    try:
-                        captured_outputs.append(
-                            {"tool": name, "payload": json.loads(raw_text)}
-                        )
-                    except json.JSONDecodeError:
-                        pass
     return "", spend, trace_log
 
 
@@ -146,6 +146,7 @@ async def run_mcp_tool_session(
     llm_client: Any,
     max_turns: int = 4,
     max_budget_usd: float = 1.0,
+    captured_outputs: list[dict[str, Any]] | None = None,
 ) -> tuple[str, float, list[str]]:
     """Run a read-only MCP tool session with clean per-model failover."""
     from src.control_plane.llm import is_fallback_error
@@ -186,6 +187,7 @@ async def run_mcp_tool_session(
                         llm_client=llm_client,
                         max_turns=max_turns,
                         max_budget_usd=remaining,
+                        captured_outputs=captured_outputs,
                     )
                     total_spend += spend
                     return content, total_spend, [*fallback_notes, *trace]
