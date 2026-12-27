@@ -338,6 +338,8 @@ def edit_source_file(
         raise ValueError(f"old_text matched {occurrences} places in {safe_src}; include more context.")
 
     updated = original.replace(norm_old, norm_new, 1)
+    eol = "\r\n" if b"\r\n" in read_res.stdout else "\n"
+    updated_bytes = updated.replace("\n", eol).encode("utf-8")
     write_res = _docker_exec(
         sess.container_name,
         [
@@ -346,7 +348,7 @@ def edit_source_file(
             "import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())",
             f"/workspace/{safe_src}",
         ],
-        input_bytes=updated.encode("utf-8"),
+        input_bytes=updated_bytes,
     )
     if write_res.returncode != 0:
         raise RuntimeError(write_res.stderr.decode("utf-8", "replace"))

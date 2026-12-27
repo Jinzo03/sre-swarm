@@ -69,6 +69,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        
     )
 
     postgres_uri: str = "postgresql://sre:sre_dev_pass@localhost:5432/sre_swarm"
