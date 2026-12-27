@@ -53,6 +53,7 @@ async def _run_single_model_session(
     llm_client: Any,
     max_turns: int,
     max_budget_usd: float,
+    captured_outputs: list[dict[str, Any]] | None = None,
 ) -> tuple[str, float, list[str]]:
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
@@ -127,7 +128,13 @@ async def _run_single_model_session(
         )
         spend += call_cost
         return final_msg.get("content") or "", spend, trace_log
-
+    if captured_outputs is not None and not result.isError:
+                    try:
+                        captured_outputs.append(
+                            {"tool": name, "payload": json.loads(raw_text)}
+                        )
+                    except json.JSONDecodeError:
+                        pass
     return "", spend, trace_log
 
 
