@@ -86,6 +86,8 @@ class Settings(BaseSettings):
 
     max_agent_tool_turns: int = 4
     policy_signing_secret: str = "dev-local-sre-policy-secret-change-in-prod"
+    otel_service_name: str = "sre-swarm-control-plane"
+    otel_otlp_endpoint: str = "http://localhost:4318/v1/traces"
 
     @property
     def model_chain(self) -> list[str]:
