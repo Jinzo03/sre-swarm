@@ -103,24 +103,30 @@ def _record_ledger(
 
 def _run_git(args: list[str], input_text: str | None = None) -> str:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
-    res = subprocess.run(
-        ["git", "--no-pager", *args],
-        cwd=TARGET_REPO_PATH,
-        env=env,
-        input=input_text,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=20,
-        check=False,
-    )
+    kwargs: dict[str, Any] = {
+        "cwd": TARGET_REPO_PATH,
+        "env": env,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 20,
+        "check": False,
+    }
+    if input_text is not None:
+        kwargs["input"] = input_text
+    else:
+        # Critical on Windows stdio MCP: never let git inherit the JSON-RPC stdin pipe
+        kwargs["stdin"] = subprocess.DEVNULL
+
+    res = subprocess.run(["git", "--no-pager", *args], **kwargs)
     if res.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
     return res.stdout.strip()
 
 
 def _rebuild_checkout_service(service_name: str) -> None:
+    logger.info("[mutate] Rebuilding container %s via docker compose...", service_name)
     res = subprocess.run(
         [
             "docker",
@@ -130,17 +136,35 @@ def _rebuild_checkout_service(service_name: str) -> None:
             "up",
             "-d",
             "--build",
+            "--no-deps",
             service_name,
         ],
         cwd=PROJECT_ROOT,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=120,
+        encoding="utf-8",
+        errors="replace",
+        timeout=90,
         check=False,
     )
     if res.returncode != 0:
-        raise RuntimeError(f"docker compose rebuild failed: {res.stderr.strip()}")
+        raise RuntimeError(
+            f"docker compose rebuild failed (rc={res.returncode}): {res.stderr.strip() or res.stdout.strip()}"
+        )
+
+    logger.info("[mutate] Container rebuilt; waiting for %s...", CHECKOUT_HEALTH_URL)
+    deadline = time.time() + 25.0
+    while time.time() < deadline:
+        try:
+            resp = httpx.get(CHECKOUT_HEALTH_URL, timeout=2.0)
+            if resp.status_code == 200:
+                logger.info("[mutate] %s returned 200 OK", CHECKOUT_HEALTH_URL)
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(1.0)
+    raise RuntimeError(f"Service {service_name} failed to pass /health after rebuild")
 
     deadline = time.time() + 20.0
     while time.time() < deadline:
@@ -164,6 +188,7 @@ def deploy_verified_patch(
     policy_attestation_token: str,
 ) -> dict[str, Any]:
     """Apply an approved, sandbox-verified diff on a fix branch and rebuild the target service."""
+    logger.info("[mutate] 1/4 Verifying HMAC attestation token...")
     claims = verify_attestation_token(
         secret=settings.policy_signing_secret,
         token=policy_attestation_token,
@@ -173,6 +198,7 @@ def deploy_verified_patch(
         expected_diff_or_payload=unified_diff,
     )
 
+    logger.info("[mutate] 2/4 Checking Postgres mutation_ledger...")
     existing = _lookup_ledger(idempotency_key)
     if existing is not None:
         return {**existing, "idempotent_replay": True}
@@ -181,6 +207,7 @@ def deploy_verified_patch(
     if not _SAFE_BRANCH_RE.match(safe_branch):
         raise ValueError(f"Invalid branch name: {safe_branch!r}")
 
+    logger.info("[mutate] 3/4 Applying diff to branch %s...", safe_branch)
     pre_sha = _run_git(["rev-parse", "HEAD"])
     _run_git(["checkout", "-B", safe_branch, base_ref])
 
@@ -203,6 +230,7 @@ def deploy_verified_patch(
         "approver": claims["approver"],
         "idempotent_replay": False,
     }
+    logger.info("[mutate] 4/4 Recording ledger & returning result.")
     _record_ledger(
         idempotency_key=idempotency_key,
         incident_id=incident_id,

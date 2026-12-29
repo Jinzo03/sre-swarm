@@ -45,26 +45,32 @@ async def _call_single_mcp_tool(
     server_module: str,
     tool_name: str,
     args: dict[str, Any],
+    timeout_sec: float = 120.0,
 ) -> dict[str, Any]:
-    """Deterministically invoke one MCP tool without involving an LLM."""
+    """Deterministically invoke one MCP tool with a hard timeout."""
     env = {**os.environ, "PYTHONPATH": str(PROJECT_ROOT), "PYTHONUTF8": "1"}
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", server_module],
         env=env,
     )
-    async with stdio_client(params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            result = await session.call_tool(tool_name, args)
-            text = (
-                result.content[0].text
-                if result.content and hasattr(result.content[0], "text")
-                else ""
-            )
-            if result.isError:
-                raise RuntimeError(f"MCP tool {tool_name} failed: {text}")
-            return json.loads(text)
+    print(f"[control-plane] Invoking {server_module} -> {tool_name}...", flush=True)
+
+    async def _invoke() -> dict[str, Any]:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                result = await session.call_tool(tool_name, args)
+                text = (
+                    result.content[0].text
+                    if result.content and hasattr(result.content[0], "text")
+                    else ""
+                )
+                if result.isError:
+                    raise RuntimeError(f"MCP tool {tool_name} failed: {text}")
+                return json.loads(text)
+
+    return await asyncio.wait_for(_invoke(), timeout=timeout_sec)
 
 
 def build_production_swarm(

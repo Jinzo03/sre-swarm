@@ -95,11 +95,20 @@ def main() -> None:
             _print_outcome(res)
 
         elif cmd == "approve":
-            print(f"Resuming {incident_id} from Postgres checkpoint with APPROVAL by {approver}...")
-            res = app.invoke(
-                Command(resume={"approved": True, "approver": approver}),
-                config=config,
-            )
+            snap = app.get_state(config)
+            has_interrupt = any(getattr(task, "interrupts", None) for task in snap.tasks)
+            if has_interrupt:
+                print(f"Resuming paused HITL interrupt for {incident_id} (approver={approver})...", flush=True)
+                res = app.invoke(
+                    Command(resume={"approved": True, "approver": approver}),
+                    config=config,
+                )
+            elif snap.next:
+                print(f"Already approved; recovering {incident_id} from next={snap.next}...", flush=True)
+                res = app.invoke(None, config=config)
+            else:
+                print(f"Incident {incident_id} already finished (status={snap.values.get('status')}).")
+                res = snap.values
             _print_outcome(res)
 
         elif cmd == "reject":
