@@ -84,6 +84,7 @@ class Settings(BaseSettings):
     llm_output_cost_per_1m: float = 7.50
 
     max_agent_tool_turns: int = 4
+    policy_signing_secret: str = "dev-local-sre-policy-secret-change-in-prod"
 
     @property
     def model_chain(self) -> list[str]:
