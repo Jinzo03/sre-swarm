@@ -39,3 +39,34 @@ loki.write "local_loki" {
     url = "http://loki:3100/loki/api/v1/push"
   }
 }
+livedebugging {
+  enabled = true
+}
+
+otelcol.receiver.otlp "sre_swarm" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.processor.batch.sre_swarm.input]
+  }
+}
+
+otelcol.processor.batch "sre_swarm" {
+  timeout = "2s"
+  output {
+    traces = [otelcol.exporter.otlp.jaeger.input]
+  }
+}
+
+otelcol.exporter.otlp "jaeger" {
+  client {
+    endpoint = "jaeger:4317"
+    tls {
+      insecure = true
+    }
+  }
+}

@@ -6,7 +6,8 @@ import json
 import logging
 import re
 from typing import Any
-
+from opentelemetry.trace import Status, StatusCode
+from src.core.telemetry import get_tracer
 from openai import (
     APIConnectionError,
     APITimeoutError,

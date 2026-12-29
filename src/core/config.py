@@ -15,7 +15,8 @@ class ModelSpec:
     supports_minimal_effort: bool = False
     supports_xhigh_effort: bool = False
     fixed_temperature: bool = False
-
+    otel_service_name: str = "sre-swarm-control-plane"
+    otel_otlp_endpoint: str = "http://localhost:4318/v1/traces"
 
 # Paid-tier reference prices (USD per 1M tokens, output includes thinking).
 # On Google AI Studio Free Tier, these act as shadow costs for the budget circuit breaker.

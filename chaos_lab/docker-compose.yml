@@ -36,23 +36,20 @@ services:
       - /etc/alloy/config.alloy
     ports:
       - "12345:12345"
+      - "4317:4317"
+      - "4318:4318"
     volumes:
       - ./observability/config.alloy:/etc/alloy/config.alloy:ro
       - ./logs:/var/log/checkout:ro
     depends_on:
       - loki
       - checkout-api
+      - jaeger
 
-  postgres:
-    image: postgres:16-alpine
+  jaeger:
+    image: jaegertracing/jaeger:latest
     ports:
-      - "5432:5432"
-    environment:
-      - POSTGRES_USER=sre
-      - POSTGRES_PASSWORD=sre_dev_pass
-      - POSTGRES_DB=sre_swarm
-    volumes:
-      - pgdata:/var/lib/postgresql/data
+      - "16686:16686"
 
 volumes:
   pgdata:
