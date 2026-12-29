@@ -10,6 +10,7 @@ from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from src.core.telemetry import get_tracer
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -93,7 +94,13 @@ async def _run_single_model_session(
                 output_text = json.dumps({"error": f"Unknown tool: {name}"})
             else:
                 safe_args = enforce_incident_scope(parsed_args, tool_schema, incident_id)
-                result = await session.call_tool(name, safe_args)
+                tracer = get_tracer("sre_swarm.mcp")
+                with tracer.start_as_current_span(f"mcp.tool.{name}") as tspan:
+                    tspan.set_attribute("sre.incident_id", incident_id)
+                    tspan.set_attribute("sre.mcp.tool", name)
+                    tspan.set_attribute("sre.llm.model", model_id)
+                    result = await session.call_tool(name, safe_args)
+                    tspan.set_attribute("sre.mcp.is_error", bool(result.isError))
                 raw_text = (
                     result.content[0].text
                     if result.content and hasattr(result.content[0], "text")
@@ -173,28 +180,33 @@ async def run_mcp_tool_session(
             openai_tools = mcp_tools_to_openai_schema(listed.tools)
             schema_by_name = {t["function"]["name"]: t for t in openai_tools}
 
-            for idx, model_id in enumerate(models):
-                remaining = max(0.0, max_budget_usd - total_spend)
-                try:
-                    content, spend, trace = await _run_single_model_session(
-                        session=session,
-                        openai_tools=openai_tools,
-                        schema_by_name=schema_by_name,
-                        incident_id=incident_id,
-                        model_id=model_id,
-                        system_prompt=system_prompt,
-                        user_prompt=user_prompt,
-                        llm_client=llm_client,
-                        max_turns=max_turns,
-                        max_budget_usd=remaining,
-                        captured_outputs=captured_outputs,
-                    )
-                    total_spend += spend
-                    return content, total_spend, [*fallback_notes, *trace]
-                except Exception as exc:
-                    if not is_fallback_error(exc) or idx == len(models) - 1:
-                        raise
-                    fallback_notes.append(f"fallback_from={model_id}({type(exc).__name__})")
+            tracer = get_tracer("sre_swarm.mcp")
+            session_name = server_module.split(".")[-2]
+            with tracer.start_as_current_span(f"mcp.session.{session_name}") as sspan:
+                sspan.set_attribute("sre.incident_id", incident_id)
+                sspan.set_attribute("sre.mcp.server", server_module)
+                for idx, model_id in enumerate(models):
+                    remaining = max(0.0, max_budget_usd - total_spend)
+                    try:
+                        content, spend, trace = await _run_single_model_session(
+                            session=session,
+                            openai_tools=openai_tools,
+                            schema_by_name=schema_by_name,
+                            incident_id=incident_id,
+                            model_id=model_id,
+                            system_prompt=system_prompt,
+                            user_prompt=user_prompt,
+                            llm_client=llm_client,
+                            max_turns=max_turns,
+                            max_budget_usd=remaining,
+                            captured_outputs=captured_outputs,
+                        )
+                        total_spend += spend
+                        return content, total_spend, [*fallback_notes, *trace]
+                    except Exception as exc:
+                        if not is_fallback_error(exc) or idx == len(models) - 1:
+                            raise
+                        fallback_notes.append(f"fallback_from={model_id}({type(exc).__name__})")
 
     raise RuntimeError("No models available in model_chain")
 

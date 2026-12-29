@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from typing import Any
+
 from opentelemetry.trace import Status, StatusCode
 from src.core.telemetry import get_tracer
 from openai import (
@@ -170,31 +171,51 @@ class BudgetedLLMClient:
             elif json_mode:
                 kwargs["response_format"] = {"type": "json_object"}
 
-            try:
-                resp = self.client.chat.completions.create(**kwargs)
-                msg = resp.choices[0].message
-                cost = self._compute_cost_usd(resp.usage, spec)
+            tracer = get_tracer("sre_swarm.llm")
+            with tracer.start_as_current_span("gen_ai.chat") as span:
+                span.set_attribute("gen_ai.system", "google_gemini")
+                span.set_attribute("gen_ai.request.model", model_id)
+                span.set_attribute("sre.fallback_attempt", idx)
+                if effort:
+                    span.set_attribute("gen_ai.request.reasoning_effort", effort)
 
-                serialized: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": msg.content or "",
-                }
-                if msg.tool_calls:
-                    serialized["tool_calls"] = [
-                        serialize_tool_call(tc) for tc in msg.tool_calls
-                    ]
-                return serialized, cost, model_id
+                try:
+                    resp = self.client.chat.completions.create(**kwargs)
+                    msg = resp.choices[0].message
+                    cost = self._compute_cost_usd(resp.usage, spec)
 
-            except Exception as exc:
-                if not allow_fallback or not is_fallback_error(exc) or idx == len(candidates) - 1:
-                    raise
-                last_exc = exc
-                logger.warning(
-                    "Model %s failed (%s: %s); falling back to %s",
-                    model_id,
-                    type(exc).__name__,
-                    exc,
-                    candidates[idx + 1],
-                )
+                    in_tok = getattr(resp.usage, "prompt_tokens", 0) or 0
+                    out_tok = getattr(resp.usage, "completion_tokens", 0) or 0
+                    span.set_attribute("gen_ai.response.model", model_id)
+                    span.set_attribute("gen_ai.usage.input_tokens", in_tok)
+                    span.set_attribute("gen_ai.usage.output_tokens", out_tok)
+                    span.set_attribute("sre.cost_usd", cost)
+                    span.set_attribute("sre.fallback_triggered", idx > 0)
+
+                    serialized: dict[str, Any] = {
+                        "role": "assistant",
+                        "content": msg.content or "",
+                    }
+                    if msg.tool_calls:
+                        serialized["tool_calls"] = [
+                            serialize_tool_call(tc) for tc in msg.tool_calls
+                        ]
+                        span.set_attribute("sre.tool_call_count", len(msg.tool_calls))
+                    return serialized, cost, model_id
+
+                except Exception as exc:
+                    span.record_exception(exc)
+                    span.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {exc}"))
+                    span.set_attribute("sre.fallback_triggered", True)
+                    if not allow_fallback or not is_fallback_error(exc) or idx == len(candidates) - 1:
+                        raise
+                    last_exc = exc
+                    logger.warning(
+                        "Model %s failed (%s: %s); falling back to %s",
+                        model_id,
+                        type(exc).__name__,
+                        exc,
+                        candidates[idx + 1],
+                    )
 
         raise RuntimeError(f"All models in chain failed: {last_exc}")

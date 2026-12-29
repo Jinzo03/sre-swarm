@@ -11,6 +11,7 @@ from psycopg_pool import ConnectionPool
 
 from src.control_plane.full_swarm_graph import build_production_swarm
 from src.core.config import settings
+from src.core.telemetry import flush_telemetry, get_tracer, init_telemetry
 
 
 def _print_outcome(result: dict) -> None:
@@ -54,7 +55,26 @@ def main() -> None:
     incident_id = sys.argv[2]
     approver = sys.argv[3] if len(sys.argv) > 3 else "oncall-engineer"
     config = {"configurable": {"thread_id": incident_id}}
+    trace_path = init_telemetry(incident_id)
+    tracer = get_tracer("sre_swarm.cli")
 
+    root_span = tracer.start_span(f"swarm.cli.{cmd}")
+    root_span.set_attribute("sre.incident_id", incident_id)
+    root_span.set_attribute("sre.cli.command", cmd)
+    from opentelemetry import trace
+
+    span_context = trace.use_span(root_span, end_on_exit=False)
+    span_context.__enter__()
+    try:
+        _run_command(cmd, incident_id, approver, config)
+    finally:
+        span_context.__exit__(None, None, None)
+        root_span.end()
+        flush_telemetry()
+        print(f"\n[telemetry] Spans flushed -> Alloy (Jaeger UI :16686) & {trace_path.as_posix()}")
+
+
+def _run_command(cmd: str, incident_id: str, approver: str, config: dict) -> None:
     with ConnectionPool(
         conninfo=settings.postgres_uri,
         max_size=10,

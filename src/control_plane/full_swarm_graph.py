@@ -29,6 +29,7 @@ from src.control_plane.swarm_graph import REMEDIATION_PROMPT, FullSwarmState
 from src.core.config import settings
 from src.core.contracts import ProposedAction, VerificationProof
 from src.policy.engine import evaluate_policy, mint_attestation_token
+from src.core.telemetry import get_tracer
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -70,7 +71,15 @@ async def _call_single_mcp_tool(
                     raise RuntimeError(f"MCP tool {tool_name} failed: {text}")
                 return json.loads(text)
 
-    return await asyncio.wait_for(_invoke(), timeout=timeout_sec)
+    tracer = get_tracer("sre_swarm.mcp")
+    with tracer.start_as_current_span(f"mcp.tool.{tool_name}") as span:
+        span.set_attribute("sre.mcp.server", server_module)
+        span.set_attribute("sre.mcp.tool", tool_name)
+        if "incident_id" in args:
+            span.set_attribute("sre.incident_id", str(args["incident_id"]))
+        if "target_service" in args:
+            span.set_attribute("sre.target_service", str(args["target_service"]))
+        return await asyncio.wait_for(_invoke(), timeout=timeout_sec)
 
 
 def build_production_swarm(
@@ -464,16 +473,48 @@ def build_production_swarm(
             return "execute_mutation"
         return END
 
+    tracer = get_tracer("sre_swarm.graph")
+
+    def _traced_node(
+        node_name: str, fn: Any, *, suppress_interrupt_err: bool = False
+    ):
+        def _wrapped(state: ProductionSwarmState) -> dict[str, Any]:
+            with tracer.start_as_current_span(
+                f"swarm.node.{node_name}",
+                record_exception=not suppress_interrupt_err,
+                set_status_on_exception=not suppress_interrupt_err,
+            ) as span:
+                span.set_attribute("sre.incident_id", state["incident_id"])
+                span.set_attribute("sre.node", node_name)
+                out = fn(state)
+                if isinstance(out, dict):
+                    if "status" in out:
+                        span.set_attribute("sre.status", str(out["status"]))
+                    if out.get("policy_decision"):
+                        span.set_attribute("sre.policy.decision", str(out["policy_decision"]))
+                    verification = out.get("verification")
+                    if verification:
+                        span.set_attribute(
+                            "sre.verification.reproduced",
+                            bool(verification.get("reproduced_failure")),
+                        )
+                    canary_result = out.get("canary_result")
+                    if canary_result:
+                        span.set_attribute("sre.canary.passed", bool(canary_result.get("passed")))
+                return out
+
+        return _wrapped
+
     builder = StateGraph(ProductionSwarmState)
-    builder.add_node("triage", triage_node)
-    builder.add_node("telemetry_forensics", telemetry_forensics_node)
-    builder.add_node("repo_forensics", repo_forensics_node)
-    builder.add_node("supervisor_synthesis", supervisor_synthesis_node)
-    builder.add_node("remediation_sandbox", remediation_sandbox_node)
-    builder.add_node("policy_gate", policy_gate_node)
-    builder.add_node("hitl_approval", hitl_approval_node)
-    builder.add_node("execute_mutation", execute_mutation_node)
-    builder.add_node("canary_guard", canary_guard_node)
+    builder.add_node("triage", _traced_node("triage", triage_node))
+    builder.add_node("telemetry_forensics", _traced_node("telemetry_forensics", telemetry_forensics_node))
+    builder.add_node("repo_forensics", _traced_node("repo_forensics", repo_forensics_node))
+    builder.add_node("supervisor_synthesis", _traced_node("supervisor_synthesis", supervisor_synthesis_node))
+    builder.add_node("remediation_sandbox", _traced_node("remediation_sandbox", remediation_sandbox_node))
+    builder.add_node("policy_gate", _traced_node("policy_gate", policy_gate_node))
+    builder.add_node("hitl_approval", _traced_node("hitl_approval", hitl_approval_node, suppress_interrupt_err=True))
+    builder.add_node("execute_mutation", _traced_node("execute_mutation", execute_mutation_node))
+    builder.add_node("canary_guard", _traced_node("canary_guard", canary_guard_node))
 
     builder.add_edge(START, "triage")
     builder.add_edge("triage", "telemetry_forensics")
