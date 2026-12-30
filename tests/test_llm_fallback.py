@@ -39,7 +39,8 @@ def test_effort_clamping_across_free_tier_chain():
     assert resolve_reasoning_effort("xhigh", s.get_model_spec("gemini-3.5-flash-lite")) == "high"
 
 
-def test_fallback_from_helium_to_36_flash_and_shadow_billing():
+def test_fallback_retries_rate_limits_then_bills_successful_model(monkeypatch):
+    monkeypatch.setattr("src.control_plane.llm.time.sleep", lambda _delay: None)
     seen_calls: list[dict] = []
 
     def fake_create(**kwargs):
@@ -60,5 +61,7 @@ def test_fallback_from_helium_to_36_flash_and_shadow_billing():
 
     assert model_used == "gemini-3.6-flash"
     assert cost == 0.75  # Shadow-billed at gemini-3.6-flash rate
-    assert [c["reasoning_effort"] for c in seen_calls] == ["minimal", "low", "low", "minimal"]
+    assert [c["reasoning_effort"] for c in seen_calls] == [
+        "minimal", "minimal", "low", "low", "low", "low", "minimal"
+    ]
     assert all("temperature" not in c for c in seen_calls)

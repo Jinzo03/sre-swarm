@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -68,7 +69,8 @@ async def _run_single_model_session(
             trace_log.append(f"budget_stop_at_turn_{turn}")
             break
 
-        assistant_msg, call_cost, _ = llm_client.chat_with_tools(
+        assistant_msg, call_cost, _ = await asyncio.to_thread(
+            llm_client.chat_with_tools,
             messages=messages,
             tools=openai_tools,
             model_override=model_id,
@@ -134,7 +136,8 @@ async def _run_single_model_session(
                 ),
             }
         )
-        final_msg, call_cost, _ = llm_client.chat_with_tools(
+        final_msg, call_cost, _ = await asyncio.to_thread(
+            llm_client.chat_with_tools,
             messages=messages,
             tools=None,
             model_override=model_id,

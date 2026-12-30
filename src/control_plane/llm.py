@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Any
 
 from opentelemetry.trace import Status, StatusCode
@@ -154,6 +155,8 @@ class BudgetedLLMClient:
         last_exc: Exception | None = None
         for idx, model_id in enumerate(candidates):
             spec = self.settings.get_model_spec(model_id)
+            is_last_model = idx == len(candidates) - 1
+            max_attempts = 3 if is_last_model else 2
             kwargs: dict[str, Any] = {
                 "model": model_id,
                 "messages": messages,
@@ -172,50 +175,71 @@ class BudgetedLLMClient:
                 kwargs["response_format"] = {"type": "json_object"}
 
             tracer = get_tracer("sre_swarm.llm")
-            with tracer.start_as_current_span("gen_ai.chat") as span:
-                span.set_attribute("gen_ai.system", "google_gemini")
-                span.set_attribute("gen_ai.request.model", model_id)
-                span.set_attribute("sre.fallback_attempt", idx)
-                if effort:
-                    span.set_attribute("gen_ai.request.reasoning_effort", effort)
+            for attempt in range(1, max_attempts + 1):
+                with tracer.start_as_current_span("gen_ai.chat") as span:
+                    span.set_attribute("gen_ai.system", "google_gemini")
+                    span.set_attribute("gen_ai.request.model", model_id)
+                    span.set_attribute("sre.fallback_attempt", idx)
+                    span.set_attribute("sre.retry_attempt", attempt)
+                    if effort:
+                        span.set_attribute("gen_ai.request.reasoning_effort", effort)
 
-                try:
-                    resp = self.client.chat.completions.create(**kwargs)
-                    msg = resp.choices[0].message
-                    cost = self._compute_cost_usd(resp.usage, spec)
+                    try:
+                        resp = self.client.chat.completions.create(**kwargs)
+                        msg = resp.choices[0].message
+                        cost = self._compute_cost_usd(resp.usage, spec)
 
-                    in_tok = getattr(resp.usage, "prompt_tokens", 0) or 0
-                    out_tok = getattr(resp.usage, "completion_tokens", 0) or 0
-                    span.set_attribute("gen_ai.response.model", model_id)
-                    span.set_attribute("gen_ai.usage.input_tokens", in_tok)
-                    span.set_attribute("gen_ai.usage.output_tokens", out_tok)
-                    span.set_attribute("sre.cost_usd", cost)
-                    span.set_attribute("sre.fallback_triggered", idx > 0)
+                        in_tok = getattr(resp.usage, "prompt_tokens", 0) or 0
+                        out_tok = getattr(resp.usage, "completion_tokens", 0) or 0
+                        span.set_attribute("gen_ai.response.model", model_id)
+                        span.set_attribute("gen_ai.usage.input_tokens", in_tok)
+                        span.set_attribute("gen_ai.usage.output_tokens", out_tok)
+                        span.set_attribute("sre.cost_usd", cost)
+                        span.set_attribute("sre.fallback_triggered", idx > 0)
 
-                    serialized: dict[str, Any] = {
-                        "role": "assistant",
-                        "content": msg.content or "",
-                    }
-                    if msg.tool_calls:
-                        serialized["tool_calls"] = [
-                            serialize_tool_call(tc) for tc in msg.tool_calls
-                        ]
-                        span.set_attribute("sre.tool_call_count", len(msg.tool_calls))
-                    return serialized, cost, model_id
+                        serialized: dict[str, Any] = {
+                            "role": "assistant",
+                            "content": msg.content or "",
+                        }
+                        if msg.tool_calls:
+                            serialized["tool_calls"] = [
+                                serialize_tool_call(tc) for tc in msg.tool_calls
+                            ]
+                            span.set_attribute("sre.tool_call_count", len(msg.tool_calls))
+                        return serialized, cost, model_id
 
-                except Exception as exc:
-                    span.record_exception(exc)
-                    span.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {exc}"))
-                    span.set_attribute("sre.fallback_triggered", True)
-                    if not allow_fallback or not is_fallback_error(exc) or idx == len(candidates) - 1:
-                        raise
-                    last_exc = exc
-                    logger.warning(
-                        "Model %s failed (%s: %s); falling back to %s",
-                        model_id,
-                        type(exc).__name__,
-                        exc,
-                        candidates[idx + 1],
-                    )
+                    except Exception as exc:
+                        span.record_exception(exc)
+                        span.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {exc}"))
+                        last_exc = exc
+                        transient_same_model = isinstance(
+                            exc, (InternalServerError, RateLimitError)
+                        ) or (
+                            is_last_model and isinstance(exc, (APITimeoutError, APIConnectionError))
+                        )
+                        if transient_same_model and attempt < max_attempts:
+                            delay = 2.0 * attempt
+                            logger.warning(
+                                "Model %s hit %s (attempt %d/%d); retrying in %.0fs...",
+                                model_id,
+                                type(exc).__name__,
+                                attempt,
+                                max_attempts,
+                                delay,
+                            )
+                            time.sleep(delay)
+                            continue
+
+                        span.set_attribute("sre.fallback_triggered", True)
+                        if not allow_fallback or not is_fallback_error(exc) or is_last_model:
+                            raise
+                        logger.warning(
+                            "Model %s failed (%s: %s); falling back to %s",
+                            model_id,
+                            type(exc).__name__,
+                            exc,
+                            candidates[idx + 1],
+                        )
+                        break
 
         raise RuntimeError(f"All models in chain failed: {last_exc}")
