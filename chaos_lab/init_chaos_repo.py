@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 REPO_DIR = BASE_DIR / "checkout_service"
+
+
+def _remove_readonly(func, path: str, _exc: OSError) -> None:
+    """Let --reset remove Git objects marked read-only on Windows."""
+    Path(path).chmod(stat.S_IWRITE | stat.S_IREAD)
+    func(path)
 
 REQUIREMENTS_TXT = """fastapi==0.115.6
 uvicorn==0.34.0
@@ -257,7 +264,7 @@ def main() -> None:
         if not reset:
             print(f"{REPO_DIR} already exists. Pass --reset to rebuild it.")
             return
-        shutil.rmtree(REPO_DIR)
+        shutil.rmtree(REPO_DIR, onexc=_remove_readonly)
 
     (REPO_DIR / "tests").mkdir(parents=True)
     (REPO_DIR / "requirements.txt").write_text(REQUIREMENTS_TXT, encoding="utf-8")
