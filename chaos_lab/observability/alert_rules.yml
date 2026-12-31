@@ -1,0 +1,13 @@
+groups:
+  - name: checkout_slo_alerts
+    rules:
+      - alert: CheckoutHigh5xxRate
+        expr: increase(checkout_http_requests_total{status="500"}[5m]) >= 5
+        for: 10s
+        labels:
+          service: checkout-api
+          severity: critical
+          alert_class: http_5xx
+        annotations:
+          summary: "checkout-api 5xx spike detected (>= 5 errors in 5m)"
+          description: "POST /checkout is returning HTTP 500 responses above SLO error budget."
