@@ -9,17 +9,16 @@ from typing import Annotated, Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from src.control_plane.forensics_graph import (
-    REPO_PROMPT,
-    SUPERVISOR_PROMPT,
-    TELEMETRY_PROMPT,
+from src.control_plane.forensics_types import (
     SynthesisOutput,
-    _validate_evidence_list,
+    validate_evidence_list as _validate_evidence_list,
 )
+from src.control_plane.prompts import REPO_PROMPT, SUPERVISOR_PROMPT, TELEMETRY_PROMPT
 from src.control_plane.llm import BudgetedLLMClient, extract_json_object
 from src.control_plane.mcp_client import run_mcp_tool_session
 from src.core.config import settings
 from src.core.contracts import ProposedAction, VerificationProof
+from src.control_plane.swarm_state import FullSwarmState
 
 REMEDIATION_PROMPT = """You are the Remediation & Verification Agent in an SRE Incident Swarm.
 You operate inside an isolated --network none Docker sandbox via mcp-sandbox.
@@ -38,27 +37,6 @@ Follow this exact Red-Green workflow:
   "target_file": "e.g. pricing.py"
 }
 """
-
-
-class FullSwarmState(TypedDict):
-    incident_id: str
-    dedup_fingerprint: str
-    service_name: str
-    alert_summary: str
-    status: str
-    evidence: Annotated[list[dict[str, Any]], operator.add]
-    forensics_notes: Annotated[list[str], operator.add]
-    remediation_notes: Annotated[list[str], operator.add]
-    token_spend_usd: Annotated[float, operator.add]
-    max_budget_usd: float
-    root_cause_hypothesis: str | None
-    suspected_bad_ref: str | None
-    suspected_good_ref: str | None
-    should_escalate: bool
-    escalation_reason: str | None
-    verify_attempts: int
-    verification: dict[str, Any] | None
-    proposed_action: dict[str, Any] | None
 
 
 def build_swarm_graph(

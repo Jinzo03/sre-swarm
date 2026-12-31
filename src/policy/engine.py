@@ -15,6 +15,7 @@ from src.core.contracts import ProposedAction, VerificationProof
 ALLOWED_TARGET_SERVICES = {"checkout-api"}
 PROTECTED_SERVICES = {"auth-service", "payment-db", "iam-core", "postgres"}
 MAX_DIFF_BYTES = 16_384
+POLICY_TOKEN_AUDIENCE = "mcp-prod-mutate"
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ def mint_attestation_token(
 ) -> str:
     """Mint a short-lived HMAC-SHA256 token bound to exact action + diff SHA-256."""
     claims = {
+        "aud": POLICY_TOKEN_AUDIENCE,
         "incident_id": incident_id,
         "idempotency_key": action.idempotency_key,
         "action_type": action.action_type,
@@ -134,6 +136,8 @@ def verify_attestation_token(
         raise ValueError("Invalid policy attestation signature")
 
     claims = json.loads(base64.urlsafe_b64decode(body.encode("ascii")).decode("utf-8"))
+    if claims.get("aud") != POLICY_TOKEN_AUDIENCE:
+        raise ValueError("Policy attestation audience mismatch")
     if int(claims.get("exp", 0)) < int(time.time()):
         raise ValueError("Policy attestation token has expired")
     if claims.get("incident_id") != expected_incident_id:

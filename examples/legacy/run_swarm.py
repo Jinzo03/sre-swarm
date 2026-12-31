@@ -8,7 +8,7 @@ import sys
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg_pool import ConnectionPool
 
-from src.control_plane.swarm_graph import build_swarm_graph
+from examples.legacy.swarm_graph import build_swarm_graph
 from src.core.config import settings
 
 

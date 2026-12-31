@@ -8,7 +8,7 @@ import sys
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg_pool import ConnectionPool
 
-from src.control_plane.forensics_graph import build_forensics_graph
+from examples.legacy.forensics_graph import build_forensics_graph
 from src.core.config import settings
 
 

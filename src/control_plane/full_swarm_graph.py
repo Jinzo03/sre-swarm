@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import sys
 import time
-from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -16,23 +14,21 @@ from langgraph.types import interrupt
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from src.control_plane.forensics_graph import (
+from src.control_plane.forensics_types import SynthesisOutput, validate_evidence_list
+from src.control_plane.llm import BudgetedLLMClient, extract_json_object
+from src.control_plane.mcp_client import mcp_server_env, run_mcp_tool_session
+from src.control_plane.prompts import (
+    REMEDIATION_PROMPT,
     REPO_PROMPT,
     SUPERVISOR_PROMPT,
     TELEMETRY_PROMPT,
-    SynthesisOutput,
-    _validate_evidence_list,
 )
-from src.control_plane.llm import BudgetedLLMClient, extract_json_object
-from src.control_plane.mcp_client import run_mcp_tool_session
-from src.control_plane.swarm_graph import REMEDIATION_PROMPT, FullSwarmState
+from src.control_plane.swarm_state import FullSwarmState
 from src.core.config import settings
 from src.core.contracts import ProposedAction, VerificationProof
 from src.policy.engine import evaluate_policy, mint_attestation_token
 from src.core.telemetry import get_tracer
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-
+from src.core.spend_ledger import get_incident_spend
 
 class ProductionSwarmState(FullSwarmState):
     policy_decision: str | None
@@ -49,11 +45,15 @@ async def _call_single_mcp_tool(
     timeout_sec: float = 120.0,
 ) -> dict[str, Any]:
     """Deterministically invoke one MCP tool with a hard timeout."""
-    env = {**os.environ, "PYTHONPATH": str(PROJECT_ROOT), "PYTHONUTF8": "1"}
+    server_env = mcp_server_env(server_module)
+    if server_module == "src.mcp_servers.prod_mutate.server":
+        server_env["POSTGRES_URI"] = settings.postgres_uri
+        server_env["POLICY_SIGNING_SECRET"] = settings.policy_signing_secret
+        server_env["ENV"] = settings.environment
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", server_module],
-        env=env,
+        env=server_env,
     )
     print(f"[control-plane] Invoking {server_module} -> {tool_name}...", flush=True)
 
@@ -73,6 +73,7 @@ async def _call_single_mcp_tool(
 
     tracer = get_tracer("sre_swarm.mcp")
     with tracer.start_as_current_span(f"mcp.tool.{tool_name}") as span:
+        span.set_attribute("gen_ai.tool.name", tool_name)
         span.set_attribute("sre.mcp.server", server_module)
         span.set_attribute("sre.mcp.tool", tool_name)
         if "incident_id" in args:
@@ -97,7 +98,11 @@ def build_production_swarm(
         system_prompt: str,
         label: str,
     ) -> dict[str, Any]:
-        remaining = max(0.0, state["max_budget_usd"] - state.get("token_spend_usd", 0.0))
+        spent = max(
+            state.get("token_spend_usd", 0.0),
+            get_incident_spend(state["incident_id"]),
+        )
+        remaining = max(0.0, state["max_budget_usd"] - spent)
         branch_budget = remaining / 2.0
         if branch_budget <= 0.0:
             return {
@@ -120,11 +125,12 @@ def build_production_swarm(
                 llm_client=client,
                 max_turns=settings.max_agent_tool_turns,
                 max_budget_usd=branch_budget,
+                incident_budget_usd=state["max_budget_usd"],
             )
         )
         try:
             parsed = extract_json_object(raw_out)
-            evidence = _validate_evidence_list(parsed.get("evidence", []))
+            evidence = validate_evidence_list(parsed.get("evidence", []))
             note = f"{label}: {parsed.get('note', 'done')} | calls={trace}"
         except Exception as exc:
             evidence = []
@@ -147,7 +153,10 @@ def build_production_swarm(
         )
 
     def supervisor_synthesis_node(state: ProductionSwarmState) -> dict[str, Any]:
-        if state.get("token_spend_usd", 0.0) >= state["max_budget_usd"]:
+        if max(
+            state.get("token_spend_usd", 0.0),
+            get_incident_spend(state["incident_id"]),
+        ) >= state["max_budget_usd"]:
             return {
                 "status": "escalated",
                 "should_escalate": True,
@@ -171,6 +180,8 @@ def build_production_swarm(
             ],
             tools=None,
             json_mode=True,
+            incident_id=state["incident_id"],
+            max_budget_usd=state["max_budget_usd"],
         )
         synthesis = SynthesisOutput.model_validate(extract_json_object(msg["content"]))
         return {
@@ -186,7 +197,11 @@ def build_production_swarm(
 
     def remediation_sandbox_node(state: ProductionSwarmState) -> dict[str, Any]:
         attempt = state.get("verify_attempts", 0) + 1
-        remaining = max(0.0, state["max_budget_usd"] - state.get("token_spend_usd", 0.0))
+        spent = max(
+            state.get("token_spend_usd", 0.0),
+            get_incident_spend(state["incident_id"]),
+        )
+        remaining = max(0.0, state["max_budget_usd"] - spent)
         if remaining <= 0.0:
             return {
                 "verify_attempts": attempt,
@@ -220,6 +235,7 @@ def build_production_swarm(
                 llm_client=client,
                 max_turns=8,
                 max_budget_usd=remaining,
+                incident_budget_usd=state["max_budget_usd"],
                 captured_outputs=captured,
             )
         )

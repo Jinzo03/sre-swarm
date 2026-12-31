@@ -16,7 +16,7 @@ import httpx
 import psycopg
 from mcp.server.fastmcp import FastMCP
 
-from src.core.config import settings
+from src.core.config import DEFAULT_POLICY_SIGNING_SECRET, settings
 from src.policy.engine import verify_attestation_token
 
 logging.basicConfig(stream=sys.stderr, level=logging.INFO)
@@ -34,6 +34,12 @@ CHECKOUT_HEALTH_URL = os.getenv("CHECKOUT_HEALTH_URL", "http://localhost:8000/he
 _SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,80}$")
 
 mcp = FastMCP("mcp-prod-mutate")
+
+if (
+    settings.environment.lower() == "production"
+    and settings.policy_signing_secret == DEFAULT_POLICY_SIGNING_SECRET
+):
+    raise RuntimeError("POLICY_SIGNING_SECRET must be set to a non-development value in production")
 
 
 def _ensure_ledger_table(conn: psycopg.Connection[Any]) -> None:

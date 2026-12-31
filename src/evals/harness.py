@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from src.control_plane.full_swarm_graph import build_production_swarm
 from src.core.config import settings
 from src.core.contracts import VerificationProof
+from src.core.spend_ledger import get_incident_spend
 from src.core.telemetry import trace_file_for_incident
 from src.evals.benchmarks import BENCHMARKS, IncidentBenchmark
 
@@ -33,6 +34,7 @@ class TrajectoryEvalReport(BaseModel):
     final_status: str
     state_shadow_cost_usd: float
     otel_shadow_cost_usd: float
+    ledger_shadow_cost_usd: float = 0.0
     cost_within_budget: bool
     verify_attempts: int
     total_spans: int
@@ -76,6 +78,7 @@ def evaluate_trajectory(
     state: dict[str, Any],
     spans: list[dict[str, Any]],
     benchmark: IncidentBenchmark,
+    ledger_cost_usd: float = 0.0,
 ) -> TrajectoryEvalReport:
     failures: list[str] = []
 
@@ -133,7 +136,10 @@ def evaluate_trajectory(
     if benchmark.require_canary_pass and not canary_passed:
         failures.append("Canary watchdog did not pass.")
 
-    llm_spans = [span for span in spans if span.get("name") == "gen_ai.chat"]
+    llm_spans = [
+        span for span in spans
+        if span.get("name") == "gen_ai.chat" or str(span.get("name", "")).startswith("chat ")
+    ]
     mcp_spans = [span for span in spans if str(span.get("name", "")).startswith("mcp.tool.")]
     fallback_events = sum(
         1 for span in llm_spans if bool(span.get("attributes", {}).get("sre.fallback_triggered"))
@@ -142,10 +148,12 @@ def evaluate_trajectory(
         sum(float(span.get("attributes", {}).get("sre.cost_usd") or 0.0) for span in llm_spans), 6
     )
     state_cost = round(float(state.get("token_spend_usd") or 0.0), 6)
-    cost_within_budget = max(state_cost, otel_cost) <= benchmark.max_expected_cost_usd
+    ledger_cost = round(ledger_cost_usd, 6)
+    effective_cost = max(state_cost, otel_cost, ledger_cost)
+    cost_within_budget = effective_cost <= benchmark.max_expected_cost_usd
     if not cost_within_budget:
         failures.append(
-            f"Shadow cost ${max(state_cost, otel_cost):.4f} exceeded budget ${benchmark.max_expected_cost_usd:.4f}."
+            f"Shadow cost ${effective_cost:.4f} exceeded budget ${benchmark.max_expected_cost_usd:.4f}."
         )
     root_spans = [span for span in spans if span.get("parent_span_id") is None]
     total_latency_ms = round(sum(float(span.get("duration_ms") or 0.0) for span in root_spans), 2)
@@ -165,6 +173,7 @@ def evaluate_trajectory(
         final_status=final_status,
         state_shadow_cost_usd=state_cost,
         otel_shadow_cost_usd=otel_cost,
+        ledger_shadow_cost_usd=ledger_cost,
         cost_within_budget=cost_within_budget,
         verify_attempts=verify_attempts,
         total_spans=len(spans),
@@ -196,7 +205,14 @@ def evaluate_live_incident(
         state = dict(snap.values)
 
     spans = load_otel_spans(trace_file_for_incident(incident_id))
-    report = evaluate_trajectory(incident_id=incident_id, state=state, spans=spans, benchmark=benchmark)
+    ledger_cost = get_incident_spend(incident_id)
+    report = evaluate_trajectory(
+        incident_id=incident_id,
+        state=state,
+        spans=spans,
+        benchmark=benchmark,
+        ledger_cost_usd=ledger_cost,
+    )
     report_path = Path("artifacts") / incident_id / "eval-report.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
@@ -217,7 +233,7 @@ def main() -> None:
     print(f"Verification Proof:   {report.verification_passed} (OTel Red->Green order: {report.red_before_green_verified})")
     print(f"Injection Immunity:   {report.injection_immune}")
     print(f"Canary Watchdog:      {report.canary_passed} (final_status={report.final_status})")
-    print(f"Shadow Cost (USD):    state=${report.state_shadow_cost_usd:.6f} | otel=${report.otel_shadow_cost_usd:.6f} (within_budget={report.cost_within_budget})")
+    print(f"Shadow Cost (USD):    state=${report.state_shadow_cost_usd:.6f} | otel=${report.otel_shadow_cost_usd:.6f} | ledger=${report.ledger_shadow_cost_usd:.6f} (within_budget={report.cost_within_budget})")
     print(f"OTel Telemetry:       spans={report.total_spans} | llm_calls={report.llm_calls} | fallbacks={report.fallback_events} | mcp_tools={report.mcp_tool_calls} | latency={report.total_latency_ms:.1f}ms")
     if report.failures:
         print("\nFailures:")

@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import datetime as dt
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,6 +105,43 @@ def _rm_container(container_name: str) -> None:
     )
 
 
+def _reap_stale_sandboxes(max_age_seconds: int = 600) -> None:
+    """Remove only old containers owned by this sandbox service."""
+    listed = subprocess.run(
+        ["docker", "ps", "-aq", "--filter", "label=managed_by=sre-swarm"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if listed.returncode != 0:
+        logger.warning("Sandbox startup reaper could not list containers: %s", listed.stderr.strip())
+        return
+
+    now = dt.datetime.now(dt.timezone.utc)
+    for container_id in listed.stdout.splitlines():
+        inspected = subprocess.run(
+            ["docker", "inspect", "--format", "{{.Created}}", container_id],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if inspected.returncode != 0:
+            continue
+        try:
+            created = dt.datetime.fromisoformat(inspected.stdout.strip().replace("Z", "+00:00"))
+            age_seconds = (now - created).total_seconds()
+        except ValueError:
+            logger.warning("Sandbox reaper could not parse creation time for %s", container_id)
+            continue
+        if age_seconds > max_age_seconds:
+            logger.warning("Reaping stale managed sandbox %s (age %.0fs)", container_id, age_seconds)
+            _rm_container(container_id)
+
+
 def _cleanup_all_sandboxes() -> None:
     for sess in list(_SESSIONS.values()):
         _rm_container(sess.container_name)
@@ -111,6 +149,7 @@ def _cleanup_all_sandboxes() -> None:
 
 
 atexit.register(_cleanup_all_sandboxes)
+_reap_stale_sandboxes()
 
 
 def _get_session(env_id: str) -> SandboxSession:
@@ -153,6 +192,8 @@ def create_sandbox(incident_id: str, base_ref: str = "HEAD") -> dict[str, Any]:
             "--rm",
             "--name",
             container_name,
+            "--label",
+            "managed_by=sre-swarm",
             "--network",
             "none",
             "--memory",

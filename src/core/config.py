@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_POLICY_SIGNING_SECRET = "dev-local-sre-policy-secret-change-in-prod"
 
 
 @dataclass(frozen=True)
@@ -15,8 +19,6 @@ class ModelSpec:
     supports_minimal_effort: bool = False
     supports_xhigh_effort: bool = False
     fixed_temperature: bool = False
-    otel_service_name: str = "sre-swarm-control-plane"
-    otel_otlp_endpoint: str = "http://localhost:4318/v1/traces"
 
 # Paid-tier reference prices (USD per 1M tokens, output includes thinking).
 # On Google AI Studio Free Tier, these act as shadow costs for the budget circuit breaker.
@@ -85,7 +87,8 @@ class Settings(BaseSettings):
     llm_output_cost_per_1m: float = 7.50
 
     max_agent_tool_turns: int = 4
-    policy_signing_secret: str = "dev-local-sre-policy-secret-change-in-prod"
+    policy_signing_secret: str = DEFAULT_POLICY_SIGNING_SECRET
+    environment: str = Field(default="development", validation_alias="ENV")
     otel_service_name: str = "sre-swarm-control-plane"
     otel_otlp_endpoint: str = "http://localhost:4318/v1/traces"
 
@@ -113,4 +116,4 @@ class Settings(BaseSettings):
         )
 
 
-settings = Settings()
+settings = Settings(_env_file=None if os.getenv("SRE_SWARM_MCP_SERVER") == "1" else ".env")

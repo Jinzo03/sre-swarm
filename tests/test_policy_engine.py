@@ -63,6 +63,7 @@ def test_attestation_token_rejects_diff_tampering():
         expected_diff_or_payload="+safe_patch",
     )
     assert claims["approver"] == "oncall-alice"
+    assert claims["aud"] == "mcp-prod-mutate"
 
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         verify_attestation_token(

@@ -10,4 +10,6 @@ wheels/
 .venv
 artifacts/
 .env
-artifacts/inc-live-001
+.pytest_cache/
+chaos_lab/logs/
+chaos_lab/checkout_service/.git/

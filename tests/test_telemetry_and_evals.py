@@ -39,7 +39,7 @@ def _good_spans() -> list[dict]:
             "attributes": {"sre.incident_id": "inc-eval"},
         },
         {
-            "name": "gen_ai.chat",
+            "name": "chat gemini-helium",
             "parent_span_id": "abc",
             "start_time_ns": 2_000,
             "end_time_ns": 102_000,
