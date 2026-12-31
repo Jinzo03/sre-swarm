@@ -1,0 +1,12 @@
+route:
+  receiver: sre-swarm-gateway
+  group_by: ["alertname", "service"]
+  group_wait: 5s
+  group_interval: 15s
+  repeat_interval: 2m
+
+receivers:
+  - name: sre-swarm-gateway
+    webhook_configs:
+      - url: "http://host.docker.internal:8080/webhooks/alertmanager"
+        send_resolved: true
