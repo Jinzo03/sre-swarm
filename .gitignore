@@ -13,3 +13,4 @@ artifacts/
 .pytest_cache/
 chaos_lab/logs/
 chaos_lab/checkout_service/.git/
+
